@@ -40,8 +40,8 @@ function createWindow() {
 // initialization and is ready to create browser windows.
 // Some APIs can only be used after this event occurs.
 app.whenReady().then(() => {
-  // Set app user model id for windows
-  electronApp.setAppUserModelId('com.electron')
+  // Set app user model id for Windows – must match electron-builder appId
+  electronApp.setAppUserModelId('com.clientdata.vault')
 
   // Default open or close DevTools by F12 in development
   // and ignore CommandOrControl + R in production.

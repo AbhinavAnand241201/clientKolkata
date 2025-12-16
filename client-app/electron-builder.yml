@@ -1,5 +1,5 @@
-appId: com.electron.app
-productName: client-app
+appId: com.clientdata.vault
+productName: Client Data Vault
 directories:
   buildResources: build
 files:

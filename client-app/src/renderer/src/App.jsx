@@ -60,6 +60,35 @@ function App() {
     setCalc({ ...calc, result: res });
   };
 
+  // --- CSV EXPORT FUNCTION ---
+  const exportToCSV = () => {
+    if (!records.length) {
+      alert('No records to export');
+      return;
+    }
+
+    const headers = ['Party Name', 'Mobile', 'Amount', 'Issue Date', 'Maturity', 'Status'];
+    const rows = records.map((row) => [
+      `"${String(row.partyName ?? '').replace(/"/g, '""')}"`,
+      `"${String(row.mobile ?? '').replace(/"/g, '""')}"`,
+      row.amount ?? '',
+      row.issueDate ?? '',
+      row.maturityDate ?? '',
+      (row.status || 'active').toUpperCase()
+    ]);
+
+    const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\r\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'SyncData_Export.csv';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
   // --- PDF EXPORT FUNCTION ---
   const exportToPDF = () => {
     const doc = new jsPDF();
@@ -87,6 +116,11 @@ function App() {
     .filter(r => (r.status || 'active') === tab)
     .filter(r => !searchTerm || (r.searchKey || "").includes(searchTerm.toLowerCase()));
 
+  const totalAmount = filtered.reduce((sum, r) => {
+    const amt = Number(r.amount || 0);
+    return sum + (Number.isFinite(amt) ? amt : 0);
+  }, 0);
+
   // --- LOGIN SCREEN ---
   if (!user) return (
     <div className="h-screen flex items-center justify-center bg-[#0F172A] text-white">
@@ -111,6 +145,7 @@ function App() {
         </div>
         <div className="flex items-center gap-3">
            <button onClick={() => setShowCalculator(true)} className="px-3 py-1.5 bg-slate-100 text-xs font-bold rounded hover:bg-slate-200">🧮 Calculator</button>
+           <button onClick={exportToCSV} className="px-3 py-1.5 bg-emerald-50 text-emerald-700 text-xs font-bold rounded hover:bg-emerald-100">📤 Export CSV</button>
            <button onClick={exportToPDF} className="px-3 py-1.5 bg-red-50 text-red-600 text-xs font-bold rounded hover:bg-red-100">📄 Export PDF</button>
            <button onClick={() => signOut(auth)} className="text-xs font-bold text-slate-500 hover:text-slate-700">LOGOUT</button>
         </div>
@@ -151,7 +186,26 @@ function App() {
         {/* RIGHT: EXCEL GRID */}
         <div className="flex-1 flex flex-col bg-slate-50/50 overflow-hidden">
           <div className="px-5 py-3 flex justify-between items-center bg-white border-b border-slate-200">
-            <div className="flex bg-slate-100 rounded p-1"><button onClick={() => setTab('active')} className={`px-3 py-1 text-xs font-bold rounded ${tab==='active'?'bg-white shadow':''}`}>Active</button><button onClick={() => setTab('settled')} className={`px-3 py-1 text-xs font-bold rounded ${tab==='settled'?'bg-white shadow':''}`}>History</button></div>
+            <div className="flex items-center gap-3">
+              <div className="flex bg-slate-100 rounded p-1">
+                <button
+                  onClick={() => setTab('active')}
+                  className={`px-3 py-1 text-xs font-bold rounded ${tab === 'active' ? 'bg-white shadow' : ''}`}
+                >
+                  Active
+                </button>
+                <button
+                  onClick={() => setTab('settled')}
+                  className={`px-3 py-1 text-xs font-bold rounded ${tab === 'settled' ? 'bg-white shadow' : ''}`}
+                >
+                  History
+                </button>
+              </div>
+              <div className="text-[11px] text-slate-500">
+                {filtered.length} record{filtered.length === 1 ? '' : 's'} • Total Rs.{' '}
+                {totalAmount.toLocaleString()}
+              </div>
+            </div>
             <input className="input-excel w-64" placeholder="Search..." value={searchTerm} onChange={e => setSearchTerm(e.target.value)} />
           </div>
 
@@ -205,8 +259,28 @@ function App() {
       )}
 
       <style>{`
-        .input-excel { @apply w-full bg-slate-50 border border-slate-200 rounded px-2 py-1.5 text-sm outline-none focus:border-blue-500 focus:bg-white transition; }
-        @media print { .no-print { display: none; } }
+        .input-excel {
+          width: 100%;
+          background-color: #f8fafc;
+          border: 1px solid #e2e8f0;
+          border-radius: 0.5rem;
+          padding: 0.375rem 0.5rem;
+          font-size: 0.875rem;
+          outline: none;
+          transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;
+        }
+
+        .input-excel:focus {
+          border-color: #3b82f6;
+          background-color: #ffffff;
+          box-shadow: 0 0 0 1px rgba(59, 130, 246, 0.25);
+        }
+
+        @media print {
+          .no-print {
+            display: none;
+          }
+        }
       `}</style>
     </div>
   );
