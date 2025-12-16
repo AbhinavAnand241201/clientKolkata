@@ -12,8 +12,9 @@ import {
   orderBy, 
   onSnapshot, 
   serverTimestamp,
-  doc,        // <--- New import
-  updateDoc   // <--- New import
+  doc,
+  updateDoc,
+  deleteDoc
 } from "firebase/firestore";
 
 
@@ -59,6 +60,7 @@ export {
   orderBy, 
   onSnapshot, 
   serverTimestamp,
-  doc,        // <--- Exporting it
-  updateDoc   // <--- Exporting it
+  doc,
+  updateDoc,
+  deleteDoc
 };
