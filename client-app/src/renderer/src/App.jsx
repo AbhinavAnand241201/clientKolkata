@@ -1,49 +1,46 @@
 import React, { useState, useEffect } from 'react';
-import { auth, db, googleProvider, signInWithPopup, collection, addDoc, query, orderBy, onSnapshot, serverTimestamp, doc, updateDoc, deleteDoc } from './firebase';
+import { auth, db, googleProvider, signInWithPopup, collection, addDoc, query, orderBy, onSnapshot, serverTimestamp, doc, updateDoc, deleteDoc, getDocs, setDoc } from './firebase';
 import { onAuthStateChanged, signOut } from 'firebase/auth';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 
-const SCHEME_OPTIONS = [
-  'MIS 5yr',
-  'KVP 9.7 month',
-  'NSC 5yr',
-  'RD 5yr',
-  'TD 1yr',
-  'TD 2yr',
-  'TD 3yr',
-  'TD 5yr'
+// Default schemes - will be replaced by user's custom schemes from Firebase
+const DEFAULT_SCHEMES = [
+  { name: 'MIS 5yr', duration: 5, unit: 'years' },
+  { name: 'KVP 9.7 month', duration: 9.7, unit: 'months' },
+  { name: 'NSC 5yr', duration: 5, unit: 'years' },
+  { name: 'RD 5yr', duration: 5, unit: 'years' },
+  { name: 'TD 1yr', duration: 1, unit: 'years' },
+  { name: 'TD 2yr', duration: 2, unit: 'years' },
+  { name: 'TD 3yr', duration: 3, unit: 'years' },
+  { name: 'TD 5yr', duration: 5, unit: 'years' }
 ];
 
-// Scheme duration in years (KVP is 9.7 months = ~0.81 years)
-const SCHEME_DURATION = {
-  'MIS 5yr': 5,
-  'KVP 9.7 month': 0.81,
-  'NSC 5yr': 5,
-  'RD 5yr': 5,
-  'TD 1yr': 1,
-  'TD 2yr': 2,
-  'TD 3yr': 3,
-  'TD 5yr': 5
-};
+// Color palette for schemes (cycles through colors)
+const SCHEME_COLOR_PALETTE = [
+  { light: 'bg-red-100 text-red-700 border-red-200', dark: 'bg-red-900/30 text-red-300 border-red-700' },
+  { light: 'bg-amber-100 text-amber-700 border-amber-200', dark: 'bg-amber-900/30 text-amber-300 border-amber-700' },
+  { light: 'bg-indigo-100 text-indigo-700 border-indigo-200', dark: 'bg-indigo-900/30 text-indigo-300 border-indigo-700' },
+  { light: 'bg-teal-100 text-teal-700 border-teal-200', dark: 'bg-teal-900/30 text-teal-300 border-teal-700' },
+  { light: 'bg-emerald-100 text-emerald-700 border-emerald-200', dark: 'bg-emerald-900/30 text-emerald-300 border-emerald-700' },
+  { light: 'bg-blue-100 text-blue-700 border-blue-200', dark: 'bg-blue-900/30 text-blue-300 border-blue-700' },
+  { light: 'bg-purple-100 text-purple-700 border-purple-200', dark: 'bg-purple-900/30 text-purple-300 border-purple-700' },
+  { light: 'bg-pink-100 text-pink-700 border-pink-200', dark: 'bg-pink-900/30 text-pink-300 border-pink-700' }
+];
 
-const getSchemeColor = (schemeName, darkMode) => {
-  const colors = {
-    'MIS 5yr': darkMode ? 'bg-red-900/30 text-red-300 border-red-700' : 'bg-red-100 text-red-700 border-red-200',
-    'KVP 9.7 month': darkMode ? 'bg-amber-900/30 text-amber-300 border-amber-700' : 'bg-amber-100 text-amber-700 border-amber-200',
-    'NSC 5yr': darkMode ? 'bg-indigo-900/30 text-indigo-300 border-indigo-700' : 'bg-indigo-100 text-indigo-700 border-indigo-200',
-    'RD 5yr': darkMode ? 'bg-teal-900/30 text-teal-300 border-teal-700' : 'bg-teal-100 text-teal-700 border-teal-200',
-    'TD 1yr': darkMode ? 'bg-emerald-900/30 text-emerald-300 border-emerald-700' : 'bg-emerald-100 text-emerald-700 border-emerald-200',
-    'TD 2yr': darkMode ? 'bg-emerald-900/30 text-emerald-300 border-emerald-700' : 'bg-emerald-100 text-emerald-700 border-emerald-200',
-    'TD 3yr': darkMode ? 'bg-emerald-900/30 text-emerald-300 border-emerald-700' : 'bg-emerald-100 text-emerald-700 border-emerald-200',
-    'TD 5yr': darkMode ? 'bg-emerald-900/30 text-emerald-300 border-emerald-700' : 'bg-emerald-100 text-emerald-700 border-emerald-200'
-  };
-  return colors[schemeName] || (darkMode ? 'bg-slate-800 text-slate-100 border-slate-600' : 'bg-slate-100 text-slate-700 border-slate-200');
+const getSchemeColor = (schemeName, schemes, darkMode) => {
+  const index = schemes.findIndex(s => s.name === schemeName);
+  if (index === -1) {
+    return darkMode ? 'bg-slate-800 text-slate-100 border-slate-600' : 'bg-slate-100 text-slate-700 border-slate-200';
+  }
+  const colorIndex = index % SCHEME_COLOR_PALETTE.length;
+  return darkMode ? SCHEME_COLOR_PALETTE[colorIndex].dark : SCHEME_COLOR_PALETTE[colorIndex].light;
 };
 
 function App() {
   const [user, setUser] = useState(null);
   const [records, setRecords] = useState([]);
+  const [schemes, setSchemes] = useState(DEFAULT_SCHEMES); // Dynamic schemes from Firebase
   const [searchTerm, setSearchTerm] = useState("");
   const [loading, setLoading] = useState(false);
   const [tab, setTab] = useState("active"); 
@@ -58,11 +55,14 @@ function App() {
   const [minAmount, setMinAmount] = useState('');
   const [maxAmount, setMaxAmount] = useState('');
   const [formErrors, setFormErrors] = useState({});
+  const [showSettings, setShowSettings] = useState(false);
+  const [editingScheme, setEditingScheme] = useState(null);
+  const [newScheme, setNewScheme] = useState({ name: '', duration: '', unit: 'years' });
 
   // Form State
   const [form, setForm] = useState({
     schemeName: "",
-    partyName: "",
+    depositorName: "", // Changed from partyName
     mobile: "",
     address: "",
     panNumber: "",
@@ -75,7 +75,7 @@ function App() {
 
   // Tools
   const [showCalculator, setShowCalculator] = useState(false);
-  const [calc, setCalc] = useState({ p: "", r: "", t: "", result: 0, mode: 'simple' }); // mode: 'simple', 'compound', 'emi'
+  const [calc, setCalc] = useState({ p: "", r: "", t: "", result: 0, mode: 'simple' });
   const [receiptItem, setReceiptItem] = useState(null);
 
   // --- AUTH & SYNC ---
@@ -91,14 +91,65 @@ function App() {
     return () => unsub();
   }, []);
 
-  // Per-user data isolation for lifetime data safety: users/{uid}/records
+  // Load user's custom schemes from Firebase
+  useEffect(() => {
+    if (!user) {
+      setSchemes(DEFAULT_SCHEMES);
+      return;
+    }
+    
+    const loadSchemes = async () => {
+      try {
+        const schemesRef = collection(db, "users", user.uid, "schemes");
+        const snapshot = await getDocs(schemesRef);
+        
+        if (snapshot.empty) {
+          // First time user - initialize with default schemes
+          const defaultSchemesRef = doc(db, "users", user.uid, "schemes", "default");
+          await setDoc(defaultSchemesRef, { schemes: DEFAULT_SCHEMES, createdAt: serverTimestamp() });
+          setSchemes(DEFAULT_SCHEMES);
+        } else {
+          // Load user's custom schemes
+          const schemesData = snapshot.docs[0].data();
+          if (schemesData.schemes && Array.isArray(schemesData.schemes)) {
+            setSchemes(schemesData.schemes);
+          } else {
+            setSchemes(DEFAULT_SCHEMES);
+          }
+        }
+      } catch (error) {
+        console.error('Error loading schemes:', error);
+        setSchemes(DEFAULT_SCHEMES);
+      }
+    };
+    
+    loadSchemes();
+  }, [user]);
+
+  // Sync schemes changes to Firebase
+  const saveSchemesToFirebase = async (updatedSchemes) => {
+    if (!user) return;
+    try {
+      const schemesRef = doc(db, "users", user.uid, "schemes", "default");
+      await setDoc(schemesRef, { 
+        schemes: updatedSchemes, 
+        updatedAt: serverTimestamp() 
+      }, { merge: true });
+      setSchemes(updatedSchemes);
+      alert('Schemes saved successfully!');
+    } catch (error) {
+      console.error('Error saving schemes:', error);
+      alert('Error saving schemes: ' + error.message);
+    }
+  };
+
+  // Per-user data isolation: users/{uid}/records
   useEffect(() => {
     if (!user) {
       setRecords([]);
       return;
     }
     
-    // Each user has their own collection: users/{uid}/records
     const userRecordsRef = collection(db, "users", user.uid, "records");
     const q = query(userRecordsRef, orderBy("createdAt", "desc"));
     
@@ -128,23 +179,24 @@ function App() {
     }
   }, [darkMode]);
 
-  // Auto-calculate maturity date when scheme is selected
+  // Auto-calculate maturity date when scheme is selected (using dynamic schemes)
   const handleSchemeChange = (schemeName) => {
     const today = new Date();
     const todayStr = today.toISOString().split('T')[0];
     
     let maturityDateStr = '';
-    if (schemeName && SCHEME_DURATION[schemeName]) {
-      const duration = SCHEME_DURATION[schemeName];
+    const selectedScheme = schemes.find(s => s.name === schemeName);
+    
+    if (selectedScheme) {
       const maturityDate = new Date(today);
       
-      if (schemeName === 'KVP 9.7 month') {
-        // 9.7 months = ~295 days
-        maturityDate.setDate(maturityDate.getDate() + 295);
+      if (selectedScheme.unit === 'months') {
+        // Handle months
+        maturityDate.setMonth(maturityDate.getMonth() + Math.round(selectedScheme.duration));
       } else {
-        // Years
-        maturityDate.setFullYear(maturityDate.getFullYear() + Math.floor(duration));
-        const extraMonths = (duration % 1) * 12;
+        // Handle years
+        maturityDate.setFullYear(maturityDate.getFullYear() + Math.floor(selectedScheme.duration));
+        const extraMonths = (selectedScheme.duration % 1) * 12;
         if (extraMonths > 0) {
           maturityDate.setMonth(maturityDate.getMonth() + Math.round(extraMonths));
         }
@@ -212,8 +264,8 @@ function App() {
   const handleSave = async (e) => {
     e.preventDefault();
     
-    if (!form.partyName || !form.schemeName) {
-      alert('Please fill Party Name and Scheme Name');
+    if (!form.depositorName || !form.schemeName) {
+      alert('Please fill Depositor Name and Scheme Name');
       return;
     }
     
@@ -224,18 +276,26 @@ function App() {
     
     setLoading(true);
     try {
-      // Per-user collection: users/{uid}/records
       const userRecordsRef = collection(db, "users", user.uid, "records");
       
       const recordData = {
-        ...form,
+        schemeName: form.schemeName, // Explicitly store scheme name
+        depositorName: form.depositorName, // Changed from partyName
+        mobile: form.mobile,
+        address: form.address,
+        panNumber: form.panNumber,
+        aadhaarNumber: form.aadhaarNumber,
+        amount: form.amount,
+        issueDate: form.issueDate,
+        maturityDate: form.maturityDate,
+        notes: form.notes,
         uid: user.uid,
         userEmail: user.email,
         status: 'active',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-        // Comprehensive search key for better search
-        searchKey: `${form.partyName} ${form.mobile} ${form.aadhaarNumber} ${form.panNumber} ${form.address} ${form.notes} ${form.schemeName}`.toLowerCase()
+        // Comprehensive search key
+        searchKey: `${form.depositorName} ${form.mobile} ${form.aadhaarNumber} ${form.panNumber} ${form.address} ${form.notes} ${form.schemeName}`.toLowerCase()
       };
 
       if (editingRecord) {
@@ -251,7 +311,7 @@ function App() {
       // Reset form
       setForm({
         schemeName: "",
-        partyName: "",
+        depositorName: "",
         mobile: "",
         address: "",
         panNumber: "",
@@ -275,7 +335,7 @@ function App() {
     setEditingRecord(record);
     setForm({
       schemeName: record.schemeName || "",
-      partyName: record.partyName || "",
+      depositorName: record.depositorName || record.partyName || "", // Support old data
       mobile: record.mobile || "",
       address: record.address || "",
       panNumber: record.panNumber || "",
@@ -290,7 +350,7 @@ function App() {
   };
 
   const handleDelete = async (record) => {
-    if (window.confirm(`Delete record for ${record.partyName}? This action cannot be undone.`)) {
+    if (window.confirm(`Delete record for ${record.depositorName || record.partyName}? This action cannot be undone.`)) {
       try {
         await deleteDoc(doc(db, "users", user.uid, "records", record.id));
         alert('Record deleted successfully!');
@@ -305,7 +365,7 @@ function App() {
     setEditingRecord(null);
     setForm({
       schemeName: "",
-      partyName: "",
+      depositorName: "",
       mobile: "",
       address: "",
       panNumber: "",
@@ -329,6 +389,41 @@ function App() {
         console.error('Status update error:', e);
         alert('Error updating status: ' + e.message);
       }
+    }
+  };
+
+  // --- SCHEME MANAGEMENT ---
+  const handleAddScheme = () => {
+    if (!newScheme.name || !newScheme.duration) {
+      alert('Please fill scheme name and duration');
+      return;
+    }
+    const updatedSchemes = [...schemes, { ...newScheme, duration: Number(newScheme.duration) }];
+    saveSchemesToFirebase(updatedSchemes);
+    setNewScheme({ name: '', duration: '', unit: 'years' });
+  };
+
+  const handleEditScheme = (index) => {
+    setEditingScheme({ index, ...schemes[index] });
+    setNewScheme({ ...schemes[index], duration: String(schemes[index].duration) });
+  };
+
+  const handleUpdateScheme = () => {
+    if (!newScheme.name || !newScheme.duration) {
+      alert('Please fill scheme name and duration');
+      return;
+    }
+    const updatedSchemes = [...schemes];
+    updatedSchemes[editingScheme.index] = { ...newScheme, duration: Number(newScheme.duration) };
+    saveSchemesToFirebase(updatedSchemes);
+    setEditingScheme(null);
+    setNewScheme({ name: '', duration: '', unit: 'years' });
+  };
+
+  const handleDeleteScheme = (index) => {
+    if (window.confirm('Delete this scheme? Existing records will keep this scheme name.')) {
+      const updatedSchemes = schemes.filter((_, i) => i !== index);
+      saveSchemesToFirebase(updatedSchemes);
     }
   };
 
@@ -441,8 +536,8 @@ function App() {
   if (searchTerm) {
     const searchLower = searchTerm.toLowerCase().trim();
     filtered = filtered.filter(r => {
-      // Search in all text fields
-      const partyMatch = r.partyName?.toLowerCase().includes(searchLower);
+      const depositorName = r.depositorName || r.partyName || ''; // Support old data
+      const partyMatch = depositorName.toLowerCase().includes(searchLower);
       const mobileMatch = r.mobile?.includes(searchTerm);
       const aadhaarMatch = r.aadhaarNumber?.includes(searchTerm);
       const panMatch = r.panNumber?.toLowerCase().includes(searchLower);
@@ -456,7 +551,7 @@ function App() {
     });
   }
 
-  // Apply scheme filter
+  // Apply scheme filter (using dynamic schemes)
   if (schemeFilter !== 'all') {
     filtered = filtered.filter(r => r.schemeName === schemeFilter);
   }
@@ -479,12 +574,12 @@ function App() {
   let groupedData = null;
   if (viewMode === 'grouped' && groupedBy) {
     groupedData = groupByUser(groupedBy);
-    // Filter groups if search is active
     if (searchTerm) {
       const searchLower = searchTerm.toLowerCase().trim();
       Object.keys(groupedData).forEach(key => {
         const groupMatches = groupedData[key].some(r => {
-          const partyMatch = r.partyName?.toLowerCase().includes(searchLower);
+          const depositorName = r.depositorName || r.partyName || '';
+          const partyMatch = depositorName.toLowerCase().includes(searchLower);
           const mobileMatch = r.mobile?.includes(searchTerm);
           const aadhaarMatch = r.aadhaarNumber?.includes(searchTerm);
           const searchKeyMatch = r.searchKey?.includes(searchLower);
@@ -513,10 +608,10 @@ function App() {
       return;
     }
 
-    const headers = ['Scheme', 'Party Name', 'Mobile', 'Aadhaar', 'PAN', 'Address', 'Amount', 'Issue Date', 'Maturity Date', 'Status', 'Notes'];
+    const headers = ['Scheme', 'Depositor Name', 'Mobile', 'Aadhaar', 'PAN', 'Address', 'Amount', 'Issue Date', 'Maturity Date', 'Status', 'Notes'];
     const rows = dataToExport.map((row) => [
       `"${String(row.schemeName ?? '').replace(/"/g, '""')}"`,
-      `"${String(row.partyName ?? '').replace(/"/g, '""')}"`,
+      `"${String((row.depositorName || row.partyName) ?? '').replace(/"/g, '""')}"`,
       `"${String(row.mobile ?? '').replace(/"/g, '""')}"`,
       `"${String(row.aadhaarNumber ?? '').replace(/"/g, '""')}"`,
       `"${String(row.panNumber ?? '').replace(/"/g, '""')}"`,
@@ -561,7 +656,7 @@ function App() {
       const tableData = dataToExport.map((row, index) => [
         index + 1,
         row.schemeName || '-',
-        row.partyName || '-',
+        row.depositorName || row.partyName || '-',
         row.mobile || '-',
         `Rs. ${Number(row.amount || 0).toLocaleString()}`,
         row.issueDate || '-',
@@ -570,7 +665,7 @@ function App() {
     ]);
 
     autoTable(doc, {
-        head: [['#', 'Scheme', 'Party Name', 'Mobile', 'Amount', 'Issue Date', 'Maturity', 'Status']],
+        head: [['#', 'Scheme', 'Depositor Name', 'Mobile', 'Amount', 'Issue Date', 'Maturity', 'Status']],
       body: tableData,
         startY: 30,
         styles: { fontSize: 8 },
@@ -627,6 +722,13 @@ function App() {
         </div>
         <div className="flex items-center gap-3">
           <button
+            onClick={() => setShowSettings(true)}
+            className={`px-3 py-1.5 text-xs font-bold rounded transition ${darkMode ? 'bg-slate-700 hover:bg-slate-600' : 'bg-slate-100 hover:bg-slate-200'}`}
+            title="Settings - Manage Schemes"
+          >
+            ⚙️ Settings
+          </button>
+          <button
             onClick={() => setDarkMode(!darkMode)}
             className={`px-3 py-1.5 text-xs font-bold rounded transition ${darkMode ? 'bg-slate-700 text-yellow-400 hover:bg-slate-600' : 'bg-slate-200 text-slate-700 hover:bg-slate-300'}`}
             title={darkMode ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
@@ -677,20 +779,22 @@ function App() {
                 onChange={e => handleSchemeChange(e.target.value)}
               >
                 <option value="">Select Scheme</option>
-                {SCHEME_OPTIONS.map(scheme => (
-                  <option key={scheme} value={scheme}>{scheme}</option>
+                {schemes.map(scheme => (
+                  <option key={scheme.name} value={scheme.name}>
+                    {scheme.name} ({scheme.duration} {scheme.unit})
+                  </option>
                 ))}
               </select>
             </div>
 
             <div>
-              <label className="text-[10px] font-bold uppercase mb-1 block">Party Name *</label>
+              <label className="text-[10px] font-bold uppercase mb-1 block">Depositor Name *</label>
               <input
                 required
-                placeholder="Enter party name"
-                className={`input-excel ${inputClass} ${formErrors.partyName ? 'border-red-500' : ''}`}
-                value={form.partyName}
-                onChange={e => setForm({...form, partyName: e.target.value})}
+                placeholder="Enter depositor name"
+                className={`input-excel ${inputClass} ${formErrors.depositorName ? 'border-red-500' : ''}`}
+                value={form.depositorName}
+                onChange={e => setForm({...form, depositorName: e.target.value})}
               />
             </div>
 
@@ -737,14 +841,14 @@ function App() {
             <div>
               <label className="text-[10px] font-bold uppercase mb-1 block">Address</label>
               <textarea
-                placeholder="Party Address"
+                placeholder="Depositor Address"
                 rows="2"
                 className={`input-excel ${inputClass}`}
                 value={form.address}
                 onChange={e => setForm({...form, address: e.target.value})}
               />
             </div>
-
+            
             <div className={`p-3 ${darkMode ? 'bg-blue-900/30 border-blue-800' : 'bg-blue-50 border-blue-100'} rounded-lg border mt-1`}>
               <label className="text-[10px] font-bold uppercase block mb-1">Amount (₹) *</label>
               <input
@@ -842,8 +946,8 @@ function App() {
                   onChange={e => setSchemeFilter(e.target.value)}
                 >
                   <option value="all">All Schemes</option>
-                  {SCHEME_OPTIONS.map(scheme => (
-                    <option key={scheme} value={scheme}>{scheme}</option>
+                  {schemes.map(scheme => (
+                    <option key={scheme.name} value={scheme.name}>{scheme.name}</option>
                   ))}
                 </select>
                 <input
@@ -964,13 +1068,13 @@ function App() {
                             {groupedBy === 'mobile' ? `📱 Mobile: ${key}` : `🆔 Aadhaar: ${key}`}
                           </h3>
                           <p className="text-xs opacity-70">
-                            {groupRecords[0].partyName} • {groupRecords.length} investment{groupRecords.length === 1 ? '' : 's'} • Total: Rs. {groupTotal.toLocaleString()}
+                            {groupRecords[0].depositorName || groupRecords[0].partyName} • {groupRecords.length} investment{groupRecords.length === 1 ? '' : 's'} • Total: Rs. {groupTotal.toLocaleString()}
                           </p>
                         </div>
                       </div>
                       <div className="space-y-2">
                         {groupRecords.map((r) => {
-                          const schemeColor = getSchemeColor(r.schemeName, darkMode);
+                          const schemeColor = getSchemeColor(r.schemeName, schemes, darkMode);
                           return (
                             <div key={r.id} className={`p-3 rounded border ${darkMode ? 'bg-slate-900/50 border-slate-700' : 'bg-slate-50 border-slate-200'} flex items-center justify-between`}>
                               <div className="flex-1">
@@ -978,7 +1082,7 @@ function App() {
                                   <span className={`inline-flex items-center px-2 py-1 text-[11px] font-bold rounded-full border ${schemeColor}`}>
                                     {r.schemeName || 'N/A'}
                                   </span>
-                                  <span className="font-semibold">{r.partyName}</span>
+                                  <span className="font-semibold">{r.depositorName || r.partyName}</span>
                                 </div>
                                 <div className="text-xs opacity-70">
                                   Amount: Rs. {Number(r.amount || 0).toLocaleString()} • 
@@ -1003,7 +1107,7 @@ function App() {
                 <thead className={`${darkMode ? 'bg-slate-800 text-slate-300' : 'bg-slate-50 text-slate-500'} text-[10px] font-extrabold uppercase sticky top-0 z-10 shadow-sm`}>
                   <tr>
                     <th className="px-5 py-3">Scheme</th>
-                    <th className="px-5 py-3">Party</th>
+                    <th className="px-5 py-3">Depositor</th>
                     <th className="px-5 py-3 text-right">Amount</th>
                     <th className="px-5 py-3">Dates</th>
                     <th className="px-5 py-3">ID Details</th>
@@ -1020,7 +1124,7 @@ function App() {
                   ) : (
                     filtered.map((r) => {
                       const isMatured = r.maturityDate && new Date(r.maturityDate) < new Date();
-                      const schemeColor = SCHEME_COLORS[r.schemeName]?.(darkMode) || (darkMode ? 'bg-slate-800 text-slate-100 border-slate-600' : 'bg-slate-100 text-slate-700 border-slate-200');
+                      const schemeColor = getSchemeColor(r.schemeName, schemes, darkMode);
                       return (
                         <tr key={r.id} className={`${darkMode ? 'hover:bg-slate-800/50' : 'hover:bg-blue-50/30'} group border-b ${darkMode ? 'border-slate-700' : 'border-slate-100'}`}>
                           <td className="px-5 py-3">
@@ -1029,7 +1133,7 @@ function App() {
                             </span>
                           </td>
                           <td className="px-5 py-3">
-                            <div className="font-bold">{r.partyName}</div>
+                            <div className="font-bold">{r.depositorName || r.partyName}</div>
                             <div className={`text-xs font-mono ${darkMode ? 'text-slate-400' : 'text-slate-400'}`}>
                               {r.mobile}
                             </div>
@@ -1074,6 +1178,96 @@ function App() {
           </div>
         </div>
       </div>
+
+      {/* SETTINGS MODAL - SCHEME MANAGEMENT */}
+      {showSettings && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 backdrop-blur-sm">
+          <div className={`${cardClass} p-6 rounded-xl shadow-2xl w-[600px] max-h-[80vh] overflow-y-auto border`}>
+            <div className="flex justify-between mb-4">
+              <h3 className="font-bold text-lg">⚙️ Scheme Settings</h3>
+              <button onClick={() => { setShowSettings(false); setEditingScheme(null); setNewScheme({ name: '', duration: '', unit: 'years' }); }} className="text-red-500 font-bold hover:text-red-600">✕</button>
+            </div>
+            
+            <div className="space-y-4">
+              <div className="border-b pb-3">
+                <h4 className="font-bold mb-2">{editingScheme !== null ? 'Edit Scheme' : 'Add New Scheme'}</h4>
+                <div className="grid grid-cols-3 gap-2">
+                  <input
+                    type="text"
+                    placeholder="Scheme Name"
+                    className={`input-excel ${inputClass}`}
+                    value={newScheme.name}
+                    onChange={e => setNewScheme({...newScheme, name: e.target.value})}
+                  />
+                  <input
+                    type="number"
+                    placeholder="Duration"
+                    step="0.1"
+                    className={`input-excel ${inputClass}`}
+                    value={newScheme.duration}
+                    onChange={e => setNewScheme({...newScheme, duration: e.target.value})}
+                  />
+                  <select
+                    className={`input-excel ${inputClass}`}
+                    value={newScheme.unit}
+                    onChange={e => setNewScheme({...newScheme, unit: e.target.value})}
+                  >
+                    <option value="years">Years</option>
+                    <option value="months">Months</option>
+                  </select>
+                </div>
+                <div className="flex gap-2 mt-2">
+                  {editingScheme !== null ? (
+                    <>
+                      <button
+                        onClick={handleUpdateScheme}
+                        className={`flex-1 py-2 ${darkMode ? 'bg-blue-700 hover:bg-blue-600' : 'bg-blue-600 hover:bg-blue-700'} text-white font-bold rounded transition`}
+                      >
+                        Update Scheme
+                      </button>
+                      <button
+                        onClick={() => { setEditingScheme(null); setNewScheme({ name: '', duration: '', unit: 'years' }); }}
+                        className={`py-2 px-4 ${darkMode ? 'bg-slate-700 hover:bg-slate-600' : 'bg-slate-200 hover:bg-slate-300'} font-bold rounded transition`}
+                      >
+                        Cancel
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      onClick={handleAddScheme}
+                      className={`flex-1 py-2 ${darkMode ? 'bg-green-700 hover:bg-green-600' : 'bg-green-600 hover:bg-green-700'} text-white font-bold rounded transition`}
+                    >
+                      Add Scheme
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div>
+                <h4 className="font-bold mb-2">Current Schemes</h4>
+                <div className="space-y-2">
+                  {schemes.map((scheme, index) => (
+                    <div key={index} className={`p-3 rounded border ${darkMode ? 'bg-slate-900/50 border-slate-700' : 'bg-slate-50 border-slate-200'} flex items-center justify-between`}>
+                      <div>
+                        <span className={`inline-flex items-center px-2 py-1 text-xs font-bold rounded-full border ${getSchemeColor(scheme.name, schemes, darkMode)}`}>
+                          {scheme.name}
+                        </span>
+                        <span className="ml-2 text-xs opacity-70">
+                          {scheme.duration} {scheme.unit}
+                        </span>
+                      </div>
+                      <div className="flex gap-2">
+                        <button onClick={() => handleEditScheme(index)} className="text-blue-500 hover:text-blue-600" title="Edit">✏️</button>
+                        <button onClick={() => handleDeleteScheme(index)} className="text-red-500 hover:text-red-600" title="Delete">🗑️</button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ENHANCED CALCULATOR MODAL */}
       {showCalculator && (
@@ -1153,7 +1347,7 @@ function App() {
               PAYMENT RECEIPT
             </h1>
              <div className="flex-1 font-serif text-xl space-y-6">
-               <p>Received from <strong>{receiptItem.partyName}</strong> (Ph: {receiptItem.mobile}),</p>
+              <p>Received from <strong>{receiptItem.depositorName || receiptItem.partyName}</strong> (Ph: {receiptItem.mobile}),</p>
               <p>Scheme: <strong>{receiptItem.schemeName || 'N/A'}</strong></p>
               <p>The sum of <span className="bg-slate-100 px-3 py-1 font-bold">Rs. {Number(receiptItem.amount || 0).toLocaleString()}</span></p>
               <p className="text-base text-slate-500">Issue Date: {receiptItem.issueDate || 'N/A'}</p>

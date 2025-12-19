@@ -14,7 +14,9 @@ import {
   serverTimestamp,
   doc,
   updateDoc,
-  deleteDoc
+  deleteDoc,
+  getDocs,
+  setDoc
 } from "firebase/firestore";
 
 
@@ -62,5 +64,7 @@ export {
   serverTimestamp,
   doc,
   updateDoc,
-  deleteDoc
+  deleteDoc,
+  getDocs,
+  setDoc
 };
