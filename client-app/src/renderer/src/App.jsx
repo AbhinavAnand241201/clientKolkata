@@ -15,15 +15,30 @@ const SCHEME_OPTIONS = [
   'TD 5yr'
 ];
 
-const SCHEME_COLORS = {
-  'MIS 5yr': 'bg-red-100 text-red-700 border-red-200',
-  'KVP 9.7 month': 'bg-amber-100 text-amber-700 border-amber-200',
-  'NSC 5yr': 'bg-indigo-100 text-indigo-700 border-indigo-200',
-  'RD 5yr': 'bg-teal-100 text-teal-700 border-teal-200',
-  'TD 1yr': 'bg-emerald-100 text-emerald-700 border-emerald-200',
-  'TD 2yr': 'bg-emerald-100 text-emerald-700 border-emerald-200',
-  'TD 3yr': 'bg-emerald-100 text-emerald-700 border-emerald-200',
-  'TD 5yr': 'bg-emerald-100 text-emerald-700 border-emerald-200'
+// Scheme duration in years (KVP is 9.7 months = ~0.81 years)
+const SCHEME_DURATION = {
+  'MIS 5yr': 5,
+  'KVP 9.7 month': 0.81,
+  'NSC 5yr': 5,
+  'RD 5yr': 5,
+  'TD 1yr': 1,
+  'TD 2yr': 2,
+  'TD 3yr': 3,
+  'TD 5yr': 5
+};
+
+const getSchemeColor = (schemeName, darkMode) => {
+  const colors = {
+    'MIS 5yr': darkMode ? 'bg-red-900/30 text-red-300 border-red-700' : 'bg-red-100 text-red-700 border-red-200',
+    'KVP 9.7 month': darkMode ? 'bg-amber-900/30 text-amber-300 border-amber-700' : 'bg-amber-100 text-amber-700 border-amber-200',
+    'NSC 5yr': darkMode ? 'bg-indigo-900/30 text-indigo-300 border-indigo-700' : 'bg-indigo-100 text-indigo-700 border-indigo-200',
+    'RD 5yr': darkMode ? 'bg-teal-900/30 text-teal-300 border-teal-700' : 'bg-teal-100 text-teal-700 border-teal-200',
+    'TD 1yr': darkMode ? 'bg-emerald-900/30 text-emerald-300 border-emerald-700' : 'bg-emerald-100 text-emerald-700 border-emerald-200',
+    'TD 2yr': darkMode ? 'bg-emerald-900/30 text-emerald-300 border-emerald-700' : 'bg-emerald-100 text-emerald-700 border-emerald-200',
+    'TD 3yr': darkMode ? 'bg-emerald-900/30 text-emerald-300 border-emerald-700' : 'bg-emerald-100 text-emerald-700 border-emerald-200',
+    'TD 5yr': darkMode ? 'bg-emerald-900/30 text-emerald-300 border-emerald-700' : 'bg-emerald-100 text-emerald-700 border-emerald-200'
+  };
+  return colors[schemeName] || (darkMode ? 'bg-slate-800 text-slate-100 border-slate-600' : 'bg-slate-100 text-slate-700 border-slate-200');
 };
 
 function App() {
@@ -37,11 +52,12 @@ function App() {
     return saved ? JSON.parse(saved) : false;
   });
   const [editingRecord, setEditingRecord] = useState(null);
-  const [viewMode, setViewMode] = useState('all'); // 'all', 'matured', 'maturity1month', 'grouped'
-  const [groupedBy, setGroupedBy] = useState(null); // phone or aadhaar
+  const [viewMode, setViewMode] = useState('all');
+  const [groupedBy, setGroupedBy] = useState(null);
   const [schemeFilter, setSchemeFilter] = useState('all');
   const [minAmount, setMinAmount] = useState('');
   const [maxAmount, setMaxAmount] = useState('');
+  const [formErrors, setFormErrors] = useState({});
 
   // Form State
   const [form, setForm] = useState({
@@ -59,23 +75,46 @@ function App() {
 
   // Tools
   const [showCalculator, setShowCalculator] = useState(false);
-  const [calc, setCalc] = useState({ p: "", r: "", t: "", result: 0 });
+  const [calc, setCalc] = useState({ p: "", r: "", t: "", result: 0, mode: 'simple' }); // mode: 'simple', 'compound', 'emi'
   const [receiptItem, setReceiptItem] = useState(null);
 
   // --- AUTH & SYNC ---
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, setUser);
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setUser(user);
+      if (user) {
+        console.log('User logged in:', user.email);
+      } else {
+        console.log('User logged out');
+      }
+    });
     return () => unsub();
   }, []);
-  
+
+  // Per-user data isolation for lifetime data safety: users/{uid}/records
   useEffect(() => {
-    if (!user) return;
-    // Single shared collection for the clerk: all client investments in one place
-    const recordsRef = collection(db, "records");
-    const q = query(recordsRef, orderBy("createdAt", "desc"));
-    const unsub = onSnapshot(q, (snap) => {
-      setRecords(snap.docs.map(d => ({ id: d.id, ...d.data() })));
-    });
+    if (!user) {
+      setRecords([]);
+      return;
+    }
+    
+    // Each user has their own collection: users/{uid}/records
+    const userRecordsRef = collection(db, "users", user.uid, "records");
+    const q = query(userRecordsRef, orderBy("createdAt", "desc"));
+    
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const recordsData = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        setRecords(recordsData);
+        console.log(`Loaded ${recordsData.length} records for user ${user.email}`);
+      },
+      (error) => {
+        console.error('Firestore error:', error);
+        alert('Error loading data. Please refresh the page.');
+      }
+    );
+    
     return () => unsub();
   }, [user]);
 
@@ -89,30 +128,127 @@ function App() {
     }
   }, [darkMode]);
 
+  // Auto-calculate maturity date when scheme is selected
+  const handleSchemeChange = (schemeName) => {
+    const today = new Date();
+    const todayStr = today.toISOString().split('T')[0];
+    
+    let maturityDateStr = '';
+    if (schemeName && SCHEME_DURATION[schemeName]) {
+      const duration = SCHEME_DURATION[schemeName];
+      const maturityDate = new Date(today);
+      
+      if (schemeName === 'KVP 9.7 month') {
+        // 9.7 months = ~295 days
+        maturityDate.setDate(maturityDate.getDate() + 295);
+      } else {
+        // Years
+        maturityDate.setFullYear(maturityDate.getFullYear() + Math.floor(duration));
+        const extraMonths = (duration % 1) * 12;
+        if (extraMonths > 0) {
+          maturityDate.setMonth(maturityDate.getMonth() + Math.round(extraMonths));
+        }
+      }
+      
+      maturityDateStr = maturityDate.toISOString().split('T')[0];
+    }
+    
+    setForm({
+      ...form,
+      schemeName,
+      issueDate: todayStr,
+      maturityDate: maturityDateStr
+    });
+  };
+
+  // Input validation
+  const validateForm = () => {
+    const errors = {};
+    
+    if (form.mobile && form.mobile.replace(/\D/g, '').length !== 10) {
+      errors.mobile = 'Mobile number must be exactly 10 digits';
+    }
+    
+    if (form.aadhaarNumber && form.aadhaarNumber.replace(/\D/g, '').length !== 12) {
+      errors.aadhaarNumber = 'Aadhaar number must be exactly 12 digits';
+    }
+    
+    if (form.panNumber && form.panNumber.length !== 10) {
+      errors.panNumber = 'PAN number must be exactly 10 characters';
+    }
+    
+    setFormErrors(errors);
+    return Object.keys(errors).length === 0;
+  };
+
+  // Format phone number (digits only, max 10)
+  const handleMobileChange = (value) => {
+    const digits = value.replace(/\D/g, '').slice(0, 10);
+    setForm({ ...form, mobile: digits });
+    if (formErrors.mobile) {
+      setFormErrors({ ...formErrors, mobile: null });
+    }
+  };
+
+  // Format Aadhaar (digits only, max 12)
+  const handleAadhaarChange = (value) => {
+    const digits = value.replace(/\D/g, '').slice(0, 12);
+    setForm({ ...form, aadhaarNumber: digits });
+    if (formErrors.aadhaarNumber) {
+      setFormErrors({ ...formErrors, aadhaarNumber: null });
+    }
+  };
+
+  // Format PAN (alphanumeric, uppercase, max 10)
+  const handlePANChange = (value) => {
+    const cleaned = value.replace(/[^A-Z0-9]/gi, '').toUpperCase().slice(0, 10);
+    setForm({ ...form, panNumber: cleaned });
+    if (formErrors.panNumber) {
+      setFormErrors({ ...formErrors, panNumber: null });
+    }
+  };
+
   // --- ACTIONS ---
   const handleSave = async (e) => {
     e.preventDefault();
+    
     if (!form.partyName || !form.schemeName) {
       alert('Please fill Party Name and Scheme Name');
       return;
     }
+    
+    if (!validateForm()) {
+      alert('Please fix validation errors before saving');
+      return;
+    }
+    
     setLoading(true);
     try {
+      // Per-user collection: users/{uid}/records
+      const userRecordsRef = collection(db, "users", user.uid, "records");
+      
       const recordData = {
         ...form,
-        clerkUid: user.uid,
+        uid: user.uid,
+        userEmail: user.email,
         status: 'active',
         createdAt: serverTimestamp(),
-        searchKey: `${form.partyName} ${form.mobile} ${form.aadhaarNumber} ${form.panNumber} ${form.notes}`.toLowerCase()
+        updatedAt: serverTimestamp(),
+        // Comprehensive search key for better search
+        searchKey: `${form.partyName} ${form.mobile} ${form.aadhaarNumber} ${form.panNumber} ${form.address} ${form.notes} ${form.schemeName}`.toLowerCase()
       };
 
       if (editingRecord) {
-        await updateDoc(doc(db, "records", editingRecord.id), recordData);
+        await updateDoc(doc(db, "users", user.uid, "records", editingRecord.id), {
+          ...recordData,
+          updatedAt: serverTimestamp()
+        });
         setEditingRecord(null);
       } else {
-        await addDoc(collection(db, "records"), recordData);
+        await addDoc(userRecordsRef, recordData);
       }
 
+      // Reset form
       setForm({
         schemeName: "",
         partyName: "",
@@ -125,8 +261,12 @@ function App() {
         maturityDate: "",
         notes: ""
       });
+      setFormErrors({});
+      
+      alert(editingRecord ? 'Record updated successfully!' : 'Record saved successfully!');
     } catch (e) {
-      alert(e.message);
+      console.error('Save error:', e);
+      alert('Error saving record: ' + e.message);
     }
     setLoading(false);
   };
@@ -145,16 +285,18 @@ function App() {
       maturityDate: record.maturityDate || "",
       notes: record.notes || ""
     });
-    // Scroll to form
+    setFormErrors({});
     document.querySelector('.form-sidebar')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
   const handleDelete = async (record) => {
-    if (window.confirm(`Delete record for ${record.partyName}?`)) {
+    if (window.confirm(`Delete record for ${record.partyName}? This action cannot be undone.`)) {
       try {
-        await deleteDoc(doc(db, "records", record.id));
+        await deleteDoc(doc(db, "users", user.uid, "records", record.id));
+        alert('Record deleted successfully!');
       } catch (e) {
-        alert(e.message);
+        console.error('Delete error:', e);
+        alert('Error deleting record: ' + e.message);
       }
     }
   };
@@ -173,23 +315,62 @@ function App() {
       maturityDate: "",
       notes: ""
     });
+    setFormErrors({});
   };
 
   const toggleStatus = async (item) => {
     if (window.confirm("Move to " + (item.status === 'settled' ? "Active?" : "History?"))) {
-      await updateDoc(doc(db, "records", item.id), {
-        status: item.status === 'settled' ? 'active' : 'settled'
-      });
+      try {
+        await updateDoc(doc(db, "users", user.uid, "records", item.id), {
+          status: item.status === 'settled' ? 'active' : 'settled',
+          updatedAt: serverTimestamp()
+        });
+      } catch (e) {
+        console.error('Status update error:', e);
+        alert('Error updating status: ' + e.message);
+      }
     }
   };
 
-  const calculateInterest = () => {
-    const res = Number(calc.p) + (Number(calc.p) * Number(calc.r) * Number(calc.t)) / 100;
-    setCalc({ ...calc, result: res });
+  // --- ENHANCED CALCULATOR ---
+  const calculateSimpleInterest = () => {
+    const principal = Number(calc.p) || 0;
+    const rate = Number(calc.r) || 0;
+    const time = Number(calc.t) || 0;
+    const interest = (principal * rate * time) / 100;
+    setCalc({ ...calc, result: principal + interest });
+  };
+
+  const calculateCompoundInterest = () => {
+    const principal = Number(calc.p) || 0;
+    const rate = Number(calc.r) || 0;
+    const time = Number(calc.t) || 0;
+    const amount = principal * Math.pow(1 + rate / 100, time);
+    setCalc({ ...calc, result: amount });
+  };
+
+  const calculateEMI = () => {
+    const principal = Number(calc.p) || 0;
+    const rate = Number(calc.r) || 0;
+    const time = Number(calc.t) || 0;
+    const monthlyRate = rate / 12 / 100;
+    const emi = (principal * monthlyRate * Math.pow(1 + monthlyRate, time)) / (Math.pow(1 + monthlyRate, time) - 1);
+    setCalc({ ...calc, result: emi });
+  };
+
+  const handleCalculate = () => {
+    if (calc.mode === 'simple') {
+      calculateSimpleInterest();
+    } else if (calc.mode === 'compound') {
+      calculateCompoundInterest();
+    } else if (calc.mode === 'emi') {
+      calculateEMI();
+    }
   };
 
   // --- MATURITY ALERTS ---
   const normalizeDate = (d) => {
+    if (!d) return null;
     const date = new Date(d);
     if (Number.isNaN(date.getTime())) return null;
     date.setHours(0, 0, 0, 0);
@@ -253,19 +434,25 @@ function App() {
   } else if (viewMode === 'month') {
     filtered = getMaturityIn30Days();
   } else if (viewMode === 'grouped' && groupedBy) {
-    // Grouped view - handled separately in render
     filtered = records;
   }
 
-  // Apply search filter
+  // Enhanced search - search across all fields
   if (searchTerm) {
-    const searchLower = searchTerm.toLowerCase();
+    const searchLower = searchTerm.toLowerCase().trim();
     filtered = filtered.filter(r => {
-      const searchKey = r.searchKey || "";
-      return searchKey.includes(searchLower) ||
-        r.mobile?.includes(searchTerm) ||
-        r.aadhaarNumber?.includes(searchTerm) ||
-        r.panNumber?.toLowerCase().includes(searchLower);
+      // Search in all text fields
+      const partyMatch = r.partyName?.toLowerCase().includes(searchLower);
+      const mobileMatch = r.mobile?.includes(searchTerm);
+      const aadhaarMatch = r.aadhaarNumber?.includes(searchTerm);
+      const panMatch = r.panNumber?.toLowerCase().includes(searchLower);
+      const addressMatch = r.address?.toLowerCase().includes(searchLower);
+      const schemeMatch = r.schemeName?.toLowerCase().includes(searchLower);
+      const notesMatch = r.notes?.toLowerCase().includes(searchLower);
+      const searchKeyMatch = r.searchKey?.includes(searchLower);
+      
+      return partyMatch || mobileMatch || aadhaarMatch || panMatch || 
+             addressMatch || schemeMatch || notesMatch || searchKeyMatch;
     });
   }
 
@@ -288,24 +475,26 @@ function App() {
     }
   }
 
-  // If grouped view and search, group the filtered results
+  // Grouped view data
   let groupedData = null;
-  if (viewMode === 'grouped' && groupedBy && searchTerm) {
+  if (viewMode === 'grouped' && groupedBy) {
     groupedData = groupByUser(groupedBy);
-    // Filter groups that match search
-    Object.keys(groupedData).forEach(key => {
-      if (key === 'unknown' || !key.includes(searchTerm.toLowerCase())) {
+    // Filter groups if search is active
+    if (searchTerm) {
+      const searchLower = searchTerm.toLowerCase().trim();
+      Object.keys(groupedData).forEach(key => {
         const groupMatches = groupedData[key].some(r => {
-          const searchKey = r.searchKey || "";
-          return searchKey.includes(searchTerm.toLowerCase());
+          const partyMatch = r.partyName?.toLowerCase().includes(searchLower);
+          const mobileMatch = r.mobile?.includes(searchTerm);
+          const aadhaarMatch = r.aadhaarNumber?.includes(searchTerm);
+          const searchKeyMatch = r.searchKey?.includes(searchLower);
+          return partyMatch || mobileMatch || aadhaarMatch || searchKeyMatch;
         });
         if (!groupMatches) {
           delete groupedData[key];
         }
-      }
-    });
-  } else if (viewMode === 'grouped' && groupedBy) {
-    groupedData = groupByUser(groupedBy);
+      });
+    }
   }
 
   const totalAmount = filtered.reduce((sum, r) => {
@@ -324,17 +513,19 @@ function App() {
       return;
     }
 
-    const headers = ['Scheme', 'Party Name', 'Mobile', 'Aadhaar', 'PAN', 'Amount', 'Issue Date', 'Maturity Date', 'Status'];
+    const headers = ['Scheme', 'Party Name', 'Mobile', 'Aadhaar', 'PAN', 'Address', 'Amount', 'Issue Date', 'Maturity Date', 'Status', 'Notes'];
     const rows = dataToExport.map((row) => [
       `"${String(row.schemeName ?? '').replace(/"/g, '""')}"`,
       `"${String(row.partyName ?? '').replace(/"/g, '""')}"`,
       `"${String(row.mobile ?? '').replace(/"/g, '""')}"`,
       `"${String(row.aadhaarNumber ?? '').replace(/"/g, '""')}"`,
       `"${String(row.panNumber ?? '').replace(/"/g, '""')}"`,
+      `"${String(row.address ?? '').replace(/"/g, '""')}"`,
       row.amount ?? '',
       row.issueDate ?? '',
       row.maturityDate ?? '',
-      (row.status || 'active').toUpperCase()
+      (row.status || 'active').toUpperCase(),
+      `"${String(row.notes ?? '').replace(/"/g, '""')}"`
     ]);
 
     const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\r\n');
@@ -342,7 +533,7 @@ function App() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = 'Banking_Records_Export.csv';
+    link.download = `Banking_Records_${new Date().toISOString().split('T')[0]}.csv`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -354,34 +545,64 @@ function App() {
       ? Object.values(groupedData).flat()
       : filtered;
 
-    const doc = new jsPDF();
-    doc.text("Smart Banking System - Records Report", 14, 10);
+    if (!dataToExport || dataToExport.length === 0) {
+      alert('No records to export');
+      return;
+    }
 
-    const tableData = dataToExport.map(row => [
-      row.schemeName || '-',
-      row.partyName || '-',
-      row.mobile || '-',
-      `Rs. ${row.amount || '0'}`,
-      row.issueDate || '-',
-      row.maturityDate || '-',
-      (row.status || 'active').toUpperCase()
+    try {
+    const doc = new jsPDF();
+      doc.setFontSize(16);
+      doc.text("Smart Banking System - Records Report", 14, 10);
+      doc.setFontSize(10);
+      doc.text(`Generated on: ${new Date().toLocaleDateString()}`, 14, 18);
+      doc.text(`Total Records: ${dataToExport.length}`, 14, 24);
+      
+      const tableData = dataToExport.map((row, index) => [
+        index + 1,
+        row.schemeName || '-',
+        row.partyName || '-',
+        row.mobile || '-',
+        `Rs. ${Number(row.amount || 0).toLocaleString()}`,
+        row.issueDate || '-',
+        row.maturityDate || '-',
+        (row.status || 'active').toUpperCase()
     ]);
 
     autoTable(doc, {
-      head: [['Scheme', 'Party Name', 'Mobile', 'Amount', 'Issue Date', 'Maturity', 'Status']],
+        head: [['#', 'Scheme', 'Party Name', 'Mobile', 'Amount', 'Issue Date', 'Maturity', 'Status']],
       body: tableData,
-      startY: 20,
-    });
+        startY: 30,
+        styles: { fontSize: 8 },
+        headStyles: { fillColor: [59, 130, 246] },
+        alternateRowStyles: { fillColor: [245, 247, 250] },
+        margin: { top: 30 }
+      });
 
-    doc.save('Banking_Records_Export.pdf');
+      doc.save(`Banking_Records_${new Date().toISOString().split('T')[0]}.pdf`);
+    } catch (error) {
+      console.error('PDF export error:', error);
+      alert('Error generating PDF: ' + error.message);
+    }
   };
 
   // --- LOGIN SCREEN ---
   if (!user) return (
     <div className={`h-screen flex items-center justify-center ${darkMode ? 'bg-slate-900' : 'bg-[#0F172A]'} text-white`}>
-      <div className={`text-center space-y-6 animate-fade-in p-10 ${darkMode ? 'bg-slate-800' : 'bg-slate-800'} rounded-2xl border border-slate-700 shadow-2xl`}>
+      <div className={`text-center space-y-6 p-10 ${darkMode ? 'bg-slate-800' : 'bg-slate-800'} rounded-2xl border border-slate-700 shadow-2xl`}>
         <h1 className="text-4xl font-bold">Smart Banking <span className="text-blue-500">System</span></h1>
-        <button onClick={() => signInWithPopup(auth, googleProvider)} className="px-8 py-3 bg-white text-slate-900 font-bold rounded-xl hover:scale-105 transition">
+        <p className="text-slate-400">Secure • Reliable • Lifetime Data Storage</p>
+        <button 
+          onClick={async () => {
+            try {
+              await signInWithPopup(auth, googleProvider);
+            } catch (error) {
+              console.error('Login error:', error);
+              alert('Login failed: ' + error.message);
+            }
+          }} 
+          className="px-8 py-3 bg-white text-slate-900 font-bold rounded-xl hover:scale-105 transition"
+        >
           Sign In with Google
         </button>
       </div>
@@ -402,6 +623,7 @@ function App() {
         <div className="flex items-center gap-3 font-bold text-xl">
           <div className="w-8 h-8 bg-gradient-to-br from-blue-600 to-blue-800 rounded-lg flex items-center justify-center text-white text-sm font-extrabold shadow-lg">B</div>
           <span>Smart Banking System</span>
+          <span className="text-xs font-normal opacity-70">({user.email})</span>
         </div>
         <div className="flex items-center gap-3">
           <button
@@ -420,7 +642,18 @@ function App() {
           <button onClick={exportToPDF} className={`px-3 py-1.5 text-xs font-bold rounded transition ${darkMode ? 'bg-red-800 hover:bg-red-700' : 'bg-red-50 text-red-600 hover:bg-red-100'}`}>
             📄 PDF
           </button>
-          <button onClick={() => signOut(auth)} className={`text-xs font-bold transition ${darkMode ? 'text-slate-400 hover:text-slate-200' : 'text-slate-500 hover:text-slate-700'}`}>
+          <button 
+            onClick={async () => {
+              try {
+                await signOut(auth);
+                alert('Logged out successfully!');
+              } catch (error) {
+                console.error('Logout error:', error);
+                alert('Logout failed: ' + error.message);
+              }
+            }} 
+            className={`text-xs font-bold transition ${darkMode ? 'text-slate-400 hover:text-slate-200' : 'text-slate-500 hover:text-slate-700'}`}
+          >
             LOGOUT
           </button>
         </div>
@@ -441,7 +674,7 @@ function App() {
                 required
                 className={`input-excel w-full ${inputClass}`}
                 value={form.schemeName}
-                onChange={e => setForm({...form, schemeName: e.target.value})}
+                onChange={e => handleSchemeChange(e.target.value)}
               >
                 <option value="">Select Scheme</option>
                 {SCHEME_OPTIONS.map(scheme => (
@@ -455,7 +688,7 @@ function App() {
               <input
                 required
                 placeholder="Enter party name"
-                className={`input-excel ${inputClass}`}
+                className={`input-excel ${inputClass} ${formErrors.partyName ? 'border-red-500' : ''}`}
                 value={form.partyName}
                 onChange={e => setForm({...form, partyName: e.target.value})}
               />
@@ -463,37 +696,42 @@ function App() {
 
             <div className="grid grid-cols-2 gap-2">
               <div>
-                <label className="text-[10px] font-bold uppercase mb-1 block">Mobile</label>
+                <label className="text-[10px] font-bold uppercase mb-1 block">Mobile (10 digits)</label>
                 <input
                   type="tel"
-                  placeholder="Mobile"
-                  className={`input-excel font-mono ${inputClass}`}
+                  placeholder="10 digits"
+                  className={`input-excel font-mono ${inputClass} ${formErrors.mobile ? 'border-red-500' : ''}`}
                   value={form.mobile}
-                  onChange={e => setForm({...form, mobile: e.target.value})}
+                  onChange={e => handleMobileChange(e.target.value)}
+                  maxLength={10}
                 />
+                {formErrors.mobile && <p className="text-[10px] text-red-500 mt-1">{formErrors.mobile}</p>}
               </div>
               <div>
-                <label className="text-[10px] font-bold uppercase mb-1 block">Aadhaar</label>
+                <label className="text-[10px] font-bold uppercase mb-1 block">Aadhaar (12 digits)</label>
                 <input
                   type="text"
-                  placeholder="Aadhaar Number"
-                  className={`input-excel font-mono ${inputClass}`}
+                  placeholder="12 digits"
+                  className={`input-excel font-mono ${inputClass} ${formErrors.aadhaarNumber ? 'border-red-500' : ''}`}
                   value={form.aadhaarNumber}
-                  onChange={e => setForm({...form, aadhaarNumber: e.target.value})}
+                  onChange={e => handleAadhaarChange(e.target.value)}
+                  maxLength={12}
                 />
+                {formErrors.aadhaarNumber && <p className="text-[10px] text-red-500 mt-1">{formErrors.aadhaarNumber}</p>}
               </div>
             </div>
 
             <div>
-              <label className="text-[10px] font-bold uppercase mb-1 block">PAN Number</label>
+              <label className="text-[10px] font-bold uppercase mb-1 block">PAN Number (10 chars)</label>
               <input
                 type="text"
-                placeholder="PAN Number"
-                className={`input-excel font-mono uppercase ${inputClass}`}
+                placeholder="ABCDE1234F"
+                className={`input-excel font-mono uppercase ${inputClass} ${formErrors.panNumber ? 'border-red-500' : ''}`}
                 value={form.panNumber}
-                onChange={e => setForm({...form, panNumber: e.target.value.toUpperCase()})}
+                onChange={e => handlePANChange(e.target.value)}
                 maxLength={10}
               />
+              {formErrors.panNumber && <p className="text-[10px] text-red-500 mt-1">{formErrors.panNumber}</p>}
             </div>
 
             <div>
@@ -516,6 +754,8 @@ function App() {
                 className={`w-full bg-transparent font-mono font-bold text-lg outline-none ${darkMode ? 'text-slate-100' : 'text-slate-700'}`}
                 value={form.amount}
                 onChange={e => setForm({...form, amount: e.target.value})}
+                min="0"
+                step="0.01"
               />
             </div>
 
@@ -563,7 +803,7 @@ function App() {
               )}
               <button
                 disabled={loading}
-                className={`flex-1 py-2.5 ${darkMode ? 'bg-blue-700 hover:bg-blue-600' : 'bg-slate-900 hover:bg-slate-800'} text-white text-sm font-bold rounded-lg shadow-lg transition`}
+                className={`flex-1 py-2.5 ${darkMode ? 'bg-blue-700 hover:bg-blue-600' : 'bg-slate-900 hover:bg-slate-800'} text-white text-sm font-bold rounded-lg shadow-lg transition disabled:opacity-50`}
               >
                 {loading ? "Saving..." : editingRecord ? "Update Record" : "Save Record"}
               </button>
@@ -596,62 +836,37 @@ function App() {
                 </div>
               </div>
               <div className="flex items-center gap-2">
+                <select
+                  className={`input-excel text-xs ${inputClass}`}
+                  value={schemeFilter}
+                  onChange={e => setSchemeFilter(e.target.value)}
+                >
+                  <option value="all">All Schemes</option>
+                  {SCHEME_OPTIONS.map(scheme => (
+                    <option key={scheme} value={scheme}>{scheme}</option>
+                  ))}
+                </select>
                 <input
-                  className={`input-excel w-56 ${inputClass}`}
-                  placeholder="Search name, mobile, Aadhaar, PAN..."
+                  className={`input-excel w-32 text-xs ${inputClass}`}
+                  placeholder="Min Amount"
+                  type="number"
+                  value={minAmount}
+                  onChange={e => setMinAmount(e.target.value)}
+                />
+                <input
+                  className={`input-excel w-32 text-xs ${inputClass}`}
+                  placeholder="Max Amount"
+                  type="number"
+                  value={maxAmount}
+                  onChange={e => setMaxAmount(e.target.value)}
+                />
+                <input
+                  className={`input-excel w-64 ${inputClass}`}
+                  placeholder="Search by name, mobile, Aadhaar..."
                   value={searchTerm}
                   onChange={e => setSearchTerm(e.target.value)}
                 />
               </div>
-            </div>
-
-            {/* ADVANCED FILTERS */}
-            <div className="flex flex-wrap items-center gap-3">
-              <div className="flex items-center gap-2">
-                <span className={`text-[10px] uppercase font-bold ${darkMode ? 'text-slate-400' : 'text-slate-500'}`}>Scheme</span>
-                <select
-                  className={`input-excel w-40 text-xs ${inputClass}`}
-                  value={schemeFilter}
-                  onChange={(e) => setSchemeFilter(e.target.value)}
-                >
-                  <option value="all">All</option>
-                  {SCHEME_OPTIONS.map((s) => (
-                    <option key={s} value={s}>{s}</option>
-                  ))}
-                </select>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className={`text-[10px] uppercase font-bold ${darkMode ? 'text-slate-400' : 'text-slate-500'}`}>Amount</span>
-                <input
-                  type="number"
-                  className={`input-excel w-24 text-xs font-mono ${inputClass}`}
-                  placeholder="Min"
-                  value={minAmount}
-                  onChange={(e) => setMinAmount(e.target.value)}
-                />
-                <span className={`text-xs ${darkMode ? 'text-slate-500' : 'text-slate-500'}`}>to</span>
-                <input
-                  type="number"
-                  className={`input-excel w-24 text-xs font-mono ${inputClass}`}
-                  placeholder="Max"
-                  value={maxAmount}
-                  onChange={(e) => setMaxAmount(e.target.value)}
-                />
-              </div>
-              {(schemeFilter !== 'all' || minAmount || maxAmount || searchTerm) && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSchemeFilter('all');
-                    setMinAmount('');
-                    setMaxAmount('');
-                    setSearchTerm('');
-                  }}
-                  className={`px-3 py-1 text-[11px] font-bold rounded-full border ${darkMode ? 'bg-slate-800 border-slate-600 text-slate-300 hover:bg-slate-700' : 'bg-slate-100 border-slate-300 text-slate-600 hover:bg-slate-200'}`}
-                >
-                  Clear search filters
-                </button>
-              )}
             </div>
 
             {/* ALERT BUTTONS */}
@@ -716,15 +931,19 @@ function App() {
               >
                 🆔 Group by Aadhaar
               </button>
-              {(viewMode === 'matured' || viewMode === 'tomorrow' || viewMode === 'week' || viewMode === 'month' || viewMode === 'grouped') && (
+              {(viewMode !== 'all' || schemeFilter !== 'all' || minAmount || maxAmount || searchTerm) && (
                 <button
                   onClick={() => {
                     setViewMode('all');
                     setGroupedBy(null);
+                    setSchemeFilter('all');
+                    setMinAmount('');
+                    setMaxAmount('');
+                    setSearchTerm('');
                   }}
                   className={`px-3 py-1.5 text-xs font-bold rounded transition ${darkMode ? 'bg-slate-700 hover:bg-slate-600' : 'bg-slate-100 hover:bg-slate-200'}`}
                 >
-                  ✕ Clear Filters
+                  ✕ Clear All Filters
                 </button>
               )}
             </div>
@@ -750,31 +969,29 @@ function App() {
                         </div>
                       </div>
                       <div className="space-y-2">
-                        {groupRecords.map((r) => (
-                          <div key={r.id} className={`p-3 rounded border ${darkMode ? 'bg-slate-900/50 border-slate-700' : 'bg-slate-50 border-slate-200'} flex items-center justify-between`}>
-                            <div className="flex-1">
-                              <div className="flex items-center gap-2">
-                                {(() => {
-                                  const schemeClass = SCHEME_COLORS[r.schemeName] || (darkMode ? 'bg-slate-800 text-slate-100 border-slate-600' : 'bg-slate-100 text-slate-700 border-slate-200');
-                                  return (
-                                    <span className={`inline-flex items-center px-2 py-1 text-[11px] font-bold rounded-full border ${schemeClass}`}>
-                                      {r.schemeName || 'N/A'}
-                                    </span>
-                                  );
-                                })()}
-                                <span className="font-semibold">{r.partyName}</span>
+                        {groupRecords.map((r) => {
+                          const schemeColor = getSchemeColor(r.schemeName, darkMode);
+                          return (
+                            <div key={r.id} className={`p-3 rounded border ${darkMode ? 'bg-slate-900/50 border-slate-700' : 'bg-slate-50 border-slate-200'} flex items-center justify-between`}>
+                              <div className="flex-1">
+                                <div className="flex items-center gap-2">
+                                  <span className={`inline-flex items-center px-2 py-1 text-[11px] font-bold rounded-full border ${schemeColor}`}>
+                                    {r.schemeName || 'N/A'}
+                                  </span>
+                                  <span className="font-semibold">{r.partyName}</span>
+                                </div>
+                                <div className="text-xs opacity-70">
+                                  Amount: Rs. {Number(r.amount || 0).toLocaleString()} • 
+                                  Maturity: {r.maturityDate || 'N/A'}
+                                </div>
                               </div>
-                              <div className="text-xs opacity-70">
-                                Amount: Rs. {Number(r.amount || 0).toLocaleString()} • 
-                                Maturity: {r.maturityDate || 'N/A'}
+                              <div className="flex gap-2">
+                                <button onClick={() => handleEdit(r)} className="text-blue-500 hover:text-blue-600" title="Edit">✏️</button>
+                                <button onClick={() => handleDelete(r)} className="text-red-500 hover:text-red-600" title="Delete">🗑️</button>
                               </div>
                             </div>
-                            <div className="flex gap-2">
-                              <button onClick={() => handleEdit(r)} className="text-blue-500 hover:text-blue-600" title="Edit">✏️</button>
-                              <button onClick={() => handleDelete(r)} className="text-red-500 hover:text-red-600" title="Delete">🗑️</button>
-                            </div>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     </div>
                   );
@@ -803,11 +1020,11 @@ function App() {
                   ) : (
                     filtered.map((r) => {
                       const isMatured = r.maturityDate && new Date(r.maturityDate) < new Date();
-                      const schemeClass = SCHEME_COLORS[r.schemeName] || (darkMode ? 'bg-slate-800 text-slate-100 border-slate-600' : 'bg-slate-100 text-slate-700 border-slate-200');
+                      const schemeColor = SCHEME_COLORS[r.schemeName]?.(darkMode) || (darkMode ? 'bg-slate-800 text-slate-100 border-slate-600' : 'bg-slate-100 text-slate-700 border-slate-200');
                       return (
                         <tr key={r.id} className={`${darkMode ? 'hover:bg-slate-800/50' : 'hover:bg-blue-50/30'} group border-b ${darkMode ? 'border-slate-700' : 'border-slate-100'}`}>
                           <td className="px-5 py-3">
-                            <span className={`inline-flex items-center px-2 py-1 text-[11px] font-bold rounded-full border ${schemeClass}`}>
+                            <span className={`inline-flex items-center px-2 py-1 text-[11px] font-bold rounded-full border ${schemeColor}`}>
                               {r.schemeName || '-'}
                             </span>
                           </td>
@@ -858,43 +1075,63 @@ function App() {
         </div>
       </div>
 
-      {/* MODALS */}
+      {/* ENHANCED CALCULATOR MODAL */}
       {showCalculator && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 backdrop-blur-sm">
-          <div className={`${cardClass} p-5 rounded-xl shadow-2xl w-72 border`}>
+          <div className={`${cardClass} p-5 rounded-xl shadow-2xl w-80 border`}>
             <div className="flex justify-between mb-4">
-              <h3 className="font-bold">Calculator</h3>
+              <h3 className="font-bold">Financial Calculator</h3>
               <button onClick={() => setShowCalculator(false)} className="text-red-500 font-bold hover:text-red-600">✕</button>
             </div>
-            <div className="space-y-2">
+            <div className="space-y-3">
+              <div className="flex gap-2">
+                <button
+                  onClick={() => setCalc({...calc, mode: 'simple'})}
+                  className={`flex-1 py-2 text-xs font-bold rounded ${calc.mode === 'simple' ? (darkMode ? 'bg-blue-700' : 'bg-blue-600') : (darkMode ? 'bg-slate-700' : 'bg-slate-200')} text-white`}
+                >
+                  Simple Interest
+                </button>
+                <button
+                  onClick={() => setCalc({...calc, mode: 'compound'})}
+                  className={`flex-1 py-2 text-xs font-bold rounded ${calc.mode === 'compound' ? (darkMode ? 'bg-blue-700' : 'bg-blue-600') : (darkMode ? 'bg-slate-700' : 'bg-slate-200')} text-white`}
+                >
+                  Compound
+                </button>
+                <button
+                  onClick={() => setCalc({...calc, mode: 'emi'})}
+                  className={`flex-1 py-2 text-xs font-bold rounded ${calc.mode === 'emi' ? (darkMode ? 'bg-blue-700' : 'bg-blue-600') : (darkMode ? 'bg-slate-700' : 'bg-slate-200')} text-white`}
+                >
+                  EMI
+                </button>
+              </div>
               <input
                 type="number"
-                placeholder="Principal"
+                placeholder="Principal Amount"
                 className={`input-excel ${inputClass}`}
                 value={calc.p}
-                onChange={e => setCalc({...calc, p: e.target.value})}
+                onChange={e => setCalc({...calc, p: e.target.value, result: 0})}
               />
               <div className="flex gap-2">
                 <input
                   type="number"
-                  placeholder="Rate %"
+                  placeholder={calc.mode === 'emi' ? "Rate % (Annual)" : "Rate %"}
                   className={`input-excel ${inputClass}`}
                   value={calc.r}
-                  onChange={e => setCalc({...calc, r: e.target.value})}
+                  onChange={e => setCalc({...calc, r: e.target.value, result: 0})}
                 />
                 <input
                   type="number"
-                  placeholder="Time (years)"
+                  placeholder={calc.mode === 'emi' ? "Months" : "Years"}
                   className={`input-excel ${inputClass}`}
                   value={calc.t}
-                  onChange={e => setCalc({...calc, t: e.target.value})}
+                  onChange={e => setCalc({...calc, t: e.target.value, result: 0})}
                 />
               </div>
               <button
-                onClick={calculateInterest}
+                onClick={handleCalculate}
                 className={`w-full py-2 ${darkMode ? 'bg-blue-700 hover:bg-blue-600' : 'bg-blue-600 hover:bg-blue-700'} text-white font-bold rounded transition`}
               >
-                Result: ₹{calc.result.toLocaleString()}
+                {calc.mode === 'emi' ? 'Monthly EMI' : calc.mode === 'compound' ? 'Maturity Amount' : 'Total Amount'}: ₹{calc.result.toLocaleString('en-IN', {maximumFractionDigits: 2})}
               </button>
             </div>
           </div>
