@@ -21,10 +21,25 @@ function createWindow() {
     mainWindow.show()
   })
 
-  // Fix for Google Login Popups
-  // PERMISSIVE HANDLER: Allows the Google Popup to open inside the app
+  // Fix for Google Login Popups in Electron
+  // This allows OAuth popups to open properly in both dev and production
   mainWindow.webContents.setWindowOpenHandler((details) => {
+    // Always allow popups - Electron will handle them
+    // Firebase OAuth popups will work if domains are authorized in Firebase Console
     return { action: 'allow' }
+  })
+  
+  // Handle navigation to external URLs (like OAuth callbacks)
+  mainWindow.webContents.on('will-navigate', (event, navigationUrl) => {
+    // Allow navigation within the app, but handle OAuth callbacks
+    if (navigationUrl.includes('__/auth/handler')) {
+      // This is a Firebase auth callback - allow it
+      return
+    }
+    // Prevent navigation to external URLs
+    if (!navigationUrl.startsWith('file://') && !navigationUrl.includes('localhost')) {
+      event.preventDefault()
+    }
   })
 
   // HMR for renderer base on electron-vite cli.

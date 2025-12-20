@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { auth, db, googleProvider, signInWithPopup, collection, addDoc, query, orderBy, onSnapshot, serverTimestamp, doc, updateDoc, deleteDoc, getDocs, setDoc } from './firebase';
+import { auth, db, googleProvider, signInWithGoogle, getRedirectResult, collection, addDoc, query, orderBy, onSnapshot, serverTimestamp, doc, updateDoc, deleteDoc, getDocs, setDoc } from './firebase';
 import { onAuthStateChanged, signOut } from 'firebase/auth';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
@@ -80,6 +80,17 @@ function App() {
 
   // --- AUTH & SYNC ---
   useEffect(() => {
+    // Handle OAuth redirect result (for production builds)
+    getRedirectResult(auth).then((result) => {
+      if (result) {
+        console.log('Login successful via redirect:', result.user.email);
+      }
+    }).catch((error) => {
+      if (error.code !== 'auth/popup-closed-by-user' && error.code !== 'auth/cancelled-popup-request') {
+        console.error('Redirect auth error:', error);
+      }
+    });
+
     const unsub = onAuthStateChanged(auth, (user) => {
       setUser(user);
       if (user) {
@@ -690,10 +701,14 @@ function App() {
         <button 
           onClick={async () => {
             try {
-              await signInWithPopup(auth, googleProvider);
+              await signInWithGoogle();
+              // If redirect was used, getRedirectResult will handle it in useEffect
             } catch (error) {
               console.error('Login error:', error);
-              alert('Login failed: ' + error.message);
+              // Don't show alert for redirect (it's expected)
+              if (error.code !== 'auth/popup-closed-by-user' && error.code !== 'auth/cancelled-popup-request') {
+                alert('Login failed: ' + error.message);
+              }
             }
           }} 
           className="px-8 py-3 bg-white text-slate-900 font-bold rounded-xl hover:scale-105 transition"
