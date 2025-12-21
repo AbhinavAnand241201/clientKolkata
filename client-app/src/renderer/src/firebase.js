@@ -1,8 +1,5 @@
-
-
-
 import { initializeApp } from "firebase/app";
-import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult } from "firebase/auth";
+import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult, signInWithCredential } from "firebase/auth";
 import { 
   getFirestore, 
   enableIndexedDbPersistence, 
@@ -19,8 +16,6 @@ import {
   setDoc
 } from "firebase/firestore";
 
-
-
 // --- PASTE YOUR KEYS HERE ---
 const firebaseConfig = {
   apiKey: "AIzaSyCTr9Wb9H0nzGuaE8rYMdBGcq5Agxbqxt4",
@@ -31,17 +26,10 @@ const firebaseConfig = {
   appId: "1:1039859056118:web:a9425d79c1cb77ad509bd7"
 };
 
-
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 
-// Configure auth for Electron production builds
-// In Electron, we need to handle the OAuth flow differently
-if (typeof window !== 'undefined' && window.process && window.process.type === 'renderer') {
-  // We're in Electron renderer process
-  // Firebase auth will work once we configure it properly
-}
-
+// Keep existing Electron detection for other branches, but we will use main-process OAuth when available.
 const db = getFirestore(app);
 const googleProvider = new GoogleAuthProvider();
 
@@ -49,10 +37,6 @@ const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({
   prompt: 'select_account'
 });
-
-
-
-
 
 // Crash Proof / Offline Mode
 enableIndexedDbPersistence(db).catch((err) => {
@@ -66,9 +50,7 @@ enableIndexedDbPersistence(db).catch((err) => {
 // Helper function to detect if we're in Electron production
 const isElectronProduction = () => {
   if (typeof window === 'undefined') return false;
-  // Check if we're in Electron
-  const isElectron = window.process && window.process.type === 'renderer';
-  // Check if we're in production (not localhost)
+  const isElectron = (typeof process !== 'undefined' && process.versions?.electron) || (navigator.userAgent && navigator.userAgent.toLowerCase().includes('electron'));
   const isProduction = window.location.protocol === 'file:' || 
                        (!window.location.hostname.includes('localhost') && 
                         !window.location.hostname.includes('127.0.0.1'));
@@ -77,32 +59,54 @@ const isElectronProduction = () => {
 
 // Smart sign-in function that works in both dev and production
 const signInWithGoogle = async () => {
-  // Check if we're in Electron production (file:// protocol)
-  const isFileProtocol = typeof window !== 'undefined' && window.location.protocol === 'file:';
-  
-  if (isFileProtocol) {
-    // For Electron production builds (file://), use redirect which opens system browser
-    // This works because the browser can handle OAuth, then we catch the result
-    console.log('Using redirect for Electron production build...');
-    await signInWithRedirect(auth, googleProvider);
-    return null; // Redirect will handle the rest, getRedirectResult will catch it
-  } else {
-    // For development (localhost), use popup
-    try {
-      return await signInWithPopup(auth, googleProvider);
-    } catch (error) {
-      // If popup fails, fall back to redirect
-      if (error.code === 'auth/unauthorized-domain' || error.code === 'auth/popup-blocked') {
-        console.log('Popup failed, trying redirect...');
-        await signInWithRedirect(auth, googleProvider);
-        return null;
+  // Prefer main-process OAuth when available (desktop production)
+  try {
+    if (typeof window !== 'undefined' && window.api && typeof window.api.googleOAuth === 'function' && isElectronProduction()) {
+      // Ask main to perform OAuth (opens native window). main returns tokens including id_token
+      const result = await window.api.googleOAuth();
+      if (!result || !result.success) {
+        // If main process failed, fall back to legacy flows (popup/redirect)
+        console.warn('Main-process OAuth failed or not configured:', result?.error);
+        // continue to fallback flow below
+      } else {
+        const tokens = result.tokens;
+        if (tokens && tokens.id_token) {
+          // Sign in Firebase with the Google id_token obtained from main process
+          const credential = GoogleAuthProvider.credential(tokens.id_token);
+          return await signInWithCredential(auth, credential);
+        } else {
+          console.warn('No id_token returned by main OAuth: ', tokens);
+          // fallthrough to fallback flow below
+        }
       }
-      throw error;
     }
+
+    // Fallback: if not in production electron or main OAuth not available, use popup/redirect
+    const isFileProtocol = typeof window !== 'undefined' && window.location.protocol === 'file:';
+    
+    if (isFileProtocol) {
+      // For Electron production builds (file://) fallback to redirect (but may fail if not configured)
+      console.log('Using redirect for Electron production build (fallback) ...');
+      await signInWithRedirect(auth, googleProvider);
+      return null; // redirect flow will complete via getRedirectResult
+    } else {
+      try {
+        return await signInWithPopup(auth, googleProvider);
+      } catch (error) {
+        if (error.code === 'auth/unauthorized-domain' || error.code === 'auth/popup-blocked') {
+          console.log('Popup failed, trying redirect...');
+          await signInWithRedirect(auth, googleProvider);
+          return null;
+        }
+        throw error;
+      }
+    }
+  } catch (err) {
+    // Bubble the error up to caller (App.jsx has a try/catch)
+    throw err;
   }
 };
 
-// Export everything including the new tools
 export { 
   auth, 
   db, 
