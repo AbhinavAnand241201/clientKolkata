@@ -3,6 +3,9 @@ import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
 
+// Add this import (install dependency: electron-google-oauth2)
+import ElectronGoogleOAuth2 from 'electron-google-oauth2';
+
 function createWindow() {
   // Create the browser window.
   const mainWindow = new BrowserWindow({
@@ -51,9 +54,48 @@ function createWindow() {
   }
 }
 
-// This method will be called when Electron has finished
-// initialization and is ready to create browser windows.
-// Some APIs can only be used after this event occurs.
+// ------------------------------------------------------------------
+// NEW: Google OAuth IPC handler for desktop builds
+// ------------------------------------------------------------------
+// IMPORTANT: Do NOT put client secrets into the repo. Set the following
+// environment variables for production (or substitute via secure config):
+//   - GOOGLE_OAUTH_CLIENT_ID
+//   - GOOGLE_OAUTH_CLIENT_SECRET
+//
+// The handler returns { success: true, tokens } or { success: false, error }.
+//
+// electron-google-oauth2 returns tokens that include id_token which we use
+// with Firebase signInWithCredential in the renderer.
+const GOOGLE_OAUTH_CLIENT_ID = process.env.GOOGLE_OAUTH_CLIENT_ID || 'YOUR_GOOGLE_CLIENT_ID'
+const GOOGLE_OAUTH_CLIENT_SECRET = process.env.GOOGLE_OAUTH_CLIENT_SECRET || 'YOUR_GOOGLE_CLIENT_SECRET'
+const GOOGLE_OAUTH_SCOPES = ['openid', 'profile', 'email']
+
+ipcMain.handle('google-oauth', async () => {
+  // If user hasn't provided credentials, return an informative error.
+  if (!GOOGLE_OAUTH_CLIENT_ID || GOOGLE_OAUTH_CLIENT_ID === 'YOUR_GOOGLE_CLIENT_ID') {
+    return { success: false, error: 'Google OAuth client ID is not configured on the main process.' }
+  }
+  if (!GOOGLE_OAUTH_CLIENT_SECRET || GOOGLE_OAUTH_CLIENT_SECRET === 'YOUR_GOOGLE_CLIENT_SECRET') {
+    return { success: false, error: 'Google OAuth client secret is not configured on the main process.' }
+  }
+
+  try {
+    const oauth = new ElectronGoogleOAuth2(
+      GOOGLE_OAUTH_CLIENT_ID,
+      GOOGLE_OAUTH_CLIENT_SECRET,
+      GOOGLE_OAUTH_SCOPES
+    )
+    // This opens a native window, completes OAuth and returns tokens (including id_token)
+    const tokens = await oauth.openAuthWindowAndGetTokens()
+    return { success: true, tokens }
+  } catch (err) {
+    console.error('Google OAuth failed in main process:', err)
+    return { success: false, error: err.message || String(err) }
+  }
+})
+// ------------------------------------------------------------------
+
+/* rest of file (app.whenReady, createWindow, etc.) remains unchanged */
 app.whenReady().then(() => {
   // Set app user model id for Windows – must match electron-builder appId
   electronApp.setAppUserModelId('com.clientdata.vault')
@@ -77,9 +119,6 @@ app.whenReady().then(() => {
   })
 })
 
-// Quit when all windows are closed, except on macOS. There, it's common
-// for applications and their menu bar to stay active until the user quits
-// explicitly with Cmd + Q.
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {
     app.quit()
